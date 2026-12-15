@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+# 認証情報は絶対にコミットしない
+cookies.txt
+*.cookies.txt
+# ローカル設定・キャッシュ
+*.log
+.DS_Store
