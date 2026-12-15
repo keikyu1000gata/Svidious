@@ -176,6 +176,33 @@ docker run --rm -p 8080:8080 svidious
 yt-dlp を更新したいときはイメージを再ビルドしてください
 （`docker build --no-cache`）。
 
+## Render にデプロイする場合
+
+同梱の `render.yaml`（Blueprint）と `requirements.txt` で、
+Render の Python 環境にそのままデプロイできます。Render が注入する
+`PORT` を読み、`RENDER=true` のときは自動で `0.0.0.0` に
+バインドします（`HOST` の設定は不要です）。
+
+ただし注意: **Render はデータセンター IP のため、YouTube に
+403 / bot チェックで弾かれる可能性が高い**です（検索・再生が
+エラーになる）。その場合の対処:
+
+1. ブラウザから cookies.txt をエクスポートする
+   （yt-dlp 公式 Wiki の手順参照。捨てアカウント推奨）。
+2. Render ダッシュボードの対象サービス → Environment →
+   Secret Files に `cookies.txt` として登録する
+   （`/etc/secrets/cookies.txt` に配置されます）。
+3. 環境変数 `YTDLP_COOKIES=/etc/secrets/cookies.txt` を設定して
+   再デプロイする。
+
+cookies は期限切れ・無効化されることがあるため、定期的な
+差し替えが必要になる場合があります。また無料プランは
+アイドル時にスリープし、ファイルシステムも揮発します。
+
+確実に動かしたい場合は、自宅サーバー等の住宅回線寄りの IP で
+動かすのが一番安定します（Tailscale や Cloudflare Tunnel 経由の
+公開も可）。
+
 ## セキュリティ / 公開範囲の注意
 
 - **個人・LAN 利用を前提**にしています。認証機能はありません。

@@ -122,8 +122,11 @@ class Config:
             extra = shlex.split(extra_raw)
         except ValueError as exc:
             raise SystemExit(f"YTDLP_EXTRA_ARGS を解析できません: {exc}")
+        # Render sets RENDER=true and injects PORT; bind publicly there
+        # even if HOST was not configured.
+        on_render = os.environ.get("RENDER", "").strip().lower() == "true"
         return cls(
-            host=os.environ.get("HOST", "127.0.0.1"),
+            host=os.environ.get("HOST", "0.0.0.0" if on_render else "127.0.0.1"),
             port=_env_int("PORT", 8080, 1, 65535),
             max_height=_env_int("MAX_HEIGHT", 720, 144, 4320),
             cache_ttl=_env_int("CACHE_TTL", 300, 0, 86400),
@@ -135,7 +138,7 @@ class Config:
             ytdlp_timeout=_env_int("YTDLP_TIMEOUT", 30, 5, 300),
             max_concurrent_ytdlp=_env_int("MAX_CONCURRENT_YTDLP", 2, 1, 16),
             proxy_stream=_env_bool("PROXY_STREAM", True),
-            cookie_secure=_env_bool("COOKIE_SECURE", False),
+            cookie_secure=_env_bool("COOKIE_SECURE", on_render),
             verbose=_env_bool("VERBOSE", False),
         )
 

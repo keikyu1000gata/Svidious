@@ -1,0 +1,19 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# Note: Render uses datacenter IPs, so YouTube may answer 403 / bot checks.
+# See the Render section in README.md (cookies via a Secret File).
+services:
+  - type: web
+    name: svidious
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 app.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: COOKIE_SECURE
+        value: "1"
+      # Optional, after adding cookies.txt as a Render Secret File:
+      # - key: YTDLP_COOKIES
+      #   value: /etc/secrets/cookies.txt
