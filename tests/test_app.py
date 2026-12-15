@@ -6,15 +6,18 @@ no network and no real yt-dlp are needed. Run from the project root:
     python3 -m unittest discover -s tests -v
 """
 
+import gzip
 import http.client
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -144,6 +147,9 @@ class UnitTests(unittest.TestCase):
              "height": 720, "vcodec": "avc1", "acodec": "none"},
             {"format_id": "140", "url": "https://x/140", "ext": "m4a",
              "vcodec": "none", "acodec": "mp4a"},
+            {"format_id": "hls", "url": "https://x/hls.m3u8", "ext": "mp4",
+             "height": 720, "vcodec": "avc1", "acodec": "mp4a",
+             "protocol": "m3u8_native"},
         ]
         picked = svidious.select_progressive_formats(formats, 720)
         self.assertEqual([f["format_id"] for f in picked], ["22", "18"])
@@ -237,6 +243,107 @@ class UnitTests(unittest.TestCase):
         short.set("x", 1)
         time.sleep(0.07)
         self.assertIsNone(short.get("x"))
+
+    def test_cloud_env_defaults_and_pot_provider(self):
+        env = {
+            "RAILWAY_ENVIRONMENT_NAME": "production",
+            "PORT": "12345",
+            "POT_PROVIDER_URL": "http://127.0.0.1:4416/",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            config = svidious.Config.from_env()
+        self.assertEqual(config.host, "0.0.0.0")
+        self.assertEqual(config.port, 12345)
+        self.assertTrue(config.cookie_secure)
+        self.assertTrue(config.direct_thumbnails)
+        self.assertEqual(config.max_concurrent_ytdlp, 1)
+        self.assertEqual(config.pot_provider_url, "http://127.0.0.1:4416")
+        self.assertEqual(
+            config.ytdlp_player_clients,
+            ["android_vr", "mweb", "web_embedded", "tv"])
+
+    def test_ytdlp_command_is_fail_fast_and_uses_pot_provider(self):
+        app = svidious.App(svidious.Config(
+            ytdlp_js_runtime="node",
+            pot_provider_url="http://127.0.0.1:4416"))
+        captured = {}
+
+        class Proc:
+            returncode = 0
+            stdout = "{}"
+            stderr = ""
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return Proc()
+
+        with patch.object(svidious.subprocess, "run", fake_run):
+            self.assertEqual(app.run_ytdlp(
+                ["https://www.youtube.com/watch?v=" + VIDEO_ID],
+                youtube_args="player_client=mweb;fetch_pot=always"), {})
+        cmd = captured["cmd"]
+        self.assertIn("--no-cache-dir", cmd)
+        self.assertEqual(cmd[cmd.index("--retries") + 1], "1")
+        self.assertEqual(cmd[cmd.index("--extractor-retries") + 1], "1")
+        self.assertIn("node", cmd)
+        self.assertTrue(any(
+            arg.startswith("youtubepot-bgutilhttp:base_url=")
+            for arg in cmd))
+        self.assertTrue(any("fetch_pot=always" in arg for arg in cmd))
+        self.assertNotIn("--no-warnings", cmd)
+
+    def test_search_single_flight_and_thumbnail_cache(self):
+        app = svidious.App(svidious.Config())
+        calls = []
+        calls_lock = threading.Lock()
+
+        def fake_run(args, **kwargs):
+            with calls_lock:
+                calls.append(args)
+            time.sleep(0.05)
+            return {"entries": [{
+                "id": VIDEO_ID, "title": "t", "channel_id": CHANNEL_ID}]}
+
+        app.run_ytdlp = fake_run
+        results = []
+        threads = [threading.Thread(
+            target=lambda: results.append(app.search("same")))
+            for _ in range(5)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(results), 5)
+
+        thumb_calls = []
+        app.thumbnail_fetcher = lambda vid: (
+            thumb_calls.append(vid) or (b"jpeg", "image/jpeg"))
+        self.assertEqual(app.thumbnail(VIDEO_ID), (b"jpeg", "image/jpeg"))
+        self.assertEqual(app.thumbnail(VIDEO_ID), (b"jpeg", "image/jpeg"))
+        self.assertEqual(thumb_calls, [VIDEO_ID])
+
+    def test_home_feed_fetches_rss_in_parallel(self):
+        app = svidious.App(svidious.Config())
+        active = 0
+        max_active = 0
+        lock = threading.Lock()
+
+        def fetcher(channel_id):
+            nonlocal active, max_active
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+            time.sleep(0.05)
+            with lock:
+                active -= 1
+            return []
+
+        app.rss_fetcher = fetcher
+        videos, failed = app.home_feed([CHANNEL_ID, CHANNEL_ID_2])
+        self.assertEqual((videos, failed), ([], 0))
+        self.assertEqual(max_active, 2)
 
     def test_missing_ytdlp_friendly_error(self):
         app = svidious.App(svidious.Config(
@@ -378,6 +485,18 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, StubUpstream.body)
 
+    def test_direct_thumbnails_and_gzip(self):
+        self.app.config.direct_thumbnails = True
+        status, headers, body = self.request(
+            "GET", "/search?q=test",
+            headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Encoding"), "gzip")
+        self.assertIn("https://i.ytimg.com", headers.get("Content-Security-Policy", ""))
+        text = gzip.decompress(body).decode()
+        self.assertIn(f"https://i.ytimg.com/vi/{VIDEO_ID}/hqdefault.jpg", text)
+        self.assertNotIn(f"/thumb?v={VIDEO_ID}", text)
+
     def test_thumb_and_invalid_ids(self):
         self.app.thumbnail_fetcher = lambda vid: (b"\xff\xd8jpeg",
                                                   "image/jpeg")
@@ -402,11 +521,11 @@ class PlayerClientFallbackTests(unittest.TestCase):
             ytdlp_player_clients=["tv", "ios"]))
         calls = []
 
-        def fake_run(args, extra_args=None):
-            client = None
-            for arg in extra_args or []:
-                if "player_client=" in arg:
-                    client = arg.split("player_client=")[1]
+        def fake_run(args, extra_args=None, timeout=None, youtube_args=""):
+            match = re.search(r"player_client=([^;]+)", youtube_args)
+            client = match.group(1) if match else "default"
+            if client == "default":
+                client = None
             calls.append(client)
             return behavior(client)
 
@@ -416,46 +535,63 @@ class PlayerClientFallbackTests(unittest.TestCase):
     def _meta(self, formats):
         return {"id": VIDEO_ID, "title": "t", "formats": formats}
 
-    def test_falls_back_when_default_blocked(self):
-        playable = [{"format_id": "18", "url": "https://x.googlevideo.com/v",
-                     "ext": "mp4", "height": 360,
-                     "vcodec": "avc1", "acodec": "mp4a"}]
+    def _playable(self):
+        return [{"format_id": "18", "url": "https://x.googlevideo.com/v",
+                 "ext": "mp4", "height": 360,
+                 "vcodec": "avc1", "acodec": "mp4a", "protocol": "https"}]
 
+    def test_fast_client_first_and_default_last(self):
         def behavior(client):
-            if client is None:
-                raise svidious.AppError(502, "blocked", "403")
-            return self._meta(playable)
+            if client == "tv":
+                raise svidious.AppError(
+                    502, "blocked", "403", kind="blocked")
+            return self._meta(self._playable())
 
         app, calls = self._app_with(behavior)
         info = app.watch(VIDEO_ID)
-        self.assertEqual(calls, [None, "tv"])
+        self.assertEqual(calls, ["tv", "ios"])
         self.assertEqual(info["formats"][0]["format_id"], "18")
+        # The winner is preferred for the next video, so the blocked
+        # first client is not retried before it.
+        app.watch(VIDEO_ID_2)
+        self.assertEqual(calls, ["tv", "ios", "ios"])
 
     def test_falls_back_when_no_playable_format(self):
         dash_only = [{"format_id": "137", "url": "https://x.googlevideo.com/v",
                       "ext": "mp4", "height": 1080,
-                      "vcodec": "avc1", "acodec": "none"}]
-        playable = [{"format_id": "18", "url": "https://x.googlevideo.com/v",
-                     "ext": "mp4", "height": 360,
-                     "vcodec": "avc1", "acodec": "mp4a"}]
+                      "vcodec": "avc1", "acodec": "none",
+                      "protocol": "https"}]
 
         def behavior(client):
-            return self._meta(dash_only if client != "ios" else playable)
+            return self._meta(
+                dash_only if client is not None else self._playable())
 
         app, calls = self._app_with(behavior)
         info = app.watch(VIDEO_ID)
-        self.assertEqual(calls, [None, "tv", "ios"])
+        self.assertEqual(calls, ["tv", "ios", None])
         self.assertTrue(info["formats"])
 
-    def test_all_blocked_reports_tried_clients(self):
+    def test_all_blocked_reports_tried_clients_and_negative_cache(self):
         def behavior(client):
-            raise svidious.AppError(502, "blocked", "403")
+            raise svidious.AppError(
+                502, "blocked", "403", kind="blocked")
 
         app, calls = self._app_with(behavior)
         with self.assertRaises(svidious.AppError) as ctx:
             app.watch(VIDEO_ID)
-        self.assertIn("player_client: default, tv, ios",
+        self.assertIn("player_client: tv, ios, default",
                       ctx.exception.message)
+        self.assertEqual(ctx.exception.retry_path,
+                         f"/watch?v={VIDEO_ID}&refresh=1")
+        self.assertEqual(calls, ["tv", "ios", None])
+        # A reload within the negative-cache TTL must not repeat the
+        # whole multi-client failure; explicit refresh bypasses it.
+        with self.assertRaises(svidious.AppError):
+            app.watch(VIDEO_ID)
+        self.assertEqual(calls, ["tv", "ios", None])
+        with self.assertRaises(svidious.AppError):
+            app.watch(VIDEO_ID, refresh=True)
+        self.assertEqual(calls, ["tv", "ios", None, "tv", "ios", None])
 
 
 if __name__ == "__main__":

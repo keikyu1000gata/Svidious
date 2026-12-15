@@ -1,1 +1,6 @@
-yt-dlp
+# [default] = yt-dlp-ejs challenge-solver scripts; [deno] = JS runtime.
+# Plain "yt-dlp" is no longer enough for YouTube format extraction.
+yt-dlp[default,deno]
+# PO-token plugin. Keep this version in lockstep with the provider
+# server image pinned in Dockerfile.
+bgutil-ytdlp-pot-provider==2.0.2

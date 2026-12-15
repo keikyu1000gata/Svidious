@@ -1,6 +1,16 @@
 # Render Blueprint: https://render.com/docs/blueprint-spec
-# Note: Render uses datacenter IPs, so YouTube may answer 403 / bot checks.
-# See the Render section in README.md (cookies via a Secret File).
+#
+# This native-Python service now installs yt-dlp[default,deno] (EJS +
+# Deno) via requirements.txt, which was the missing piece for watch
+# extraction. It does NOT run the PO-token provider sidecar; for that,
+# create the service as a Docker service instead (the repo Dockerfile
+# bundles the provider on loopback). Render cannot change an existing
+# service's runtime or region in place: changing either means creating
+# a new service (choose Singapore for the lowest latency from Japan).
+#
+# Free-plan reality check: the service sleeps after ~15 minutes idle
+# and takes about a minute to wake, on roughly 0.1 CPU. That part is
+# Render, not Svidious; no code change removes the wake-up wait.
 services:
   - type: web
     name: svidious
@@ -14,6 +24,14 @@ services:
         value: "3.12.7"
       - key: COOKIE_SECURE
         value: "1"
+      - key: DIRECT_THUMBNAILS
+        value: "1"
+      - key: MAX_CONCURRENT_YTDLP
+        value: "1"
+      - key: CACHE_TTL
+        value: "900"
+      - key: WATCH_CACHE_TTL
+        value: "1800"
       # Optional, after adding cookies.txt as a Render Secret File:
       # - key: YTDLP_COOKIES
       #   value: /etc/secrets/cookies.txt

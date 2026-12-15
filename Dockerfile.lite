@@ -1,0 +1,16 @@
+# Svidious lite image: no PO-token provider sidecar.
+# Best for a home server / residential IP, where yt-dlp usually works
+# without a PO token. Railway/Render should use the default Dockerfile.
+# Rebuild with --no-cache to update yt-dlp.
+FROM python:3.12-slim
+
+RUN pip install --no-cache-dir -U "yt-dlp[default,deno]" \
+ && useradd --create-home --uid 10001 svidious
+
+WORKDIR /app
+COPY app.py ./
+
+USER svidious
+ENV HOST=0.0.0.0 PORT=8080
+EXPOSE 8080
+CMD ["python3", "app.py"]
