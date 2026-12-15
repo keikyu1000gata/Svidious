@@ -96,6 +96,7 @@ HOST=0.0.0.0 PORT=8080 python3 app.py
 | `YTDLP_BIN` | `yt-dlp` | yt-dlp 実行ファイルのパス |
 | `YTDLP_COOKIES` | （なし） | cookies.txt のパス（bot チェック対策。任意） |
 | `YTDLP_EXTRA_ARGS` | （なし） | yt-dlp へそのまま渡す追加引数（後述） |
+| `YTDLP_PLAYER_CLIENTS` | `tv,android_vr,web_embedded,ios` | 再生取得がブロックされた／再生可能形式がない場合に順に試す player_client（空で無効化） |
 | `YTDLP_TIMEOUT` | `30` | yt-dlp 1 回のタイムアウト秒数 |
 | `MAX_CONCURRENT_YTDLP` | `2` | yt-dlp の同時実行上限 |
 | `PROXY_STREAM` | `1` | `0` でプロキシせず googlevideo へリダイレクト |
@@ -110,6 +111,9 @@ bot チェックや、PO トークン（Proof of Origin token）を要求する�
 
 1. **yt-dlp を最新版に更新する**（`pip install -U yt-dlp`）。
    多くの場合はこれで直ります。
+   なお Svidious は、検索が通っても再生取得だけ 403 になる環境
+   （Render 等）向けに、player_client を自動で切り替えて
+   再試行します（`YTDLP_PLAYER_CLIENTS`）。
 2. ブラウザからエクスポートした cookies.txt を
    `YTDLP_COOKIES=/path/to/cookies.txt` で渡す。
    ※ cookies はアカウントの認証情報そのものです。取り扱い注意。

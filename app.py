@@ -105,6 +105,11 @@ class Config:
     search_results: int = 20
     ytdlp_bin: str = "yt-dlp"
     ytdlp_cookies: str = ""          # optional cookies.txt path
+    # Fallback player clients tried (in order) when watch extraction is
+    # blocked or yields no playable format. Datacenter IPs often get 403
+    # on the default client while another client still works.
+    ytdlp_player_clients: list = field(
+        default_factory=lambda: ["tv", "android_vr", "web_embedded", "ios"])
     ytdlp_extra_args: list = field(default_factory=list)  # pass-through
     ytdlp_timeout: int = 30          # seconds per yt-dlp run
     max_concurrent_ytdlp: int = 2    # protect a weak server
@@ -125,6 +130,12 @@ class Config:
         # Render sets RENDER=true and injects PORT; bind publicly there
         # even if HOST was not configured.
         on_render = os.environ.get("RENDER", "").strip().lower() == "true"
+        clients_raw = os.environ.get("YTDLP_PLAYER_CLIENTS")
+        if clients_raw is None:
+            clients = ["tv", "android_vr", "web_embedded", "ios"]
+        else:
+            clients = [c.strip() for c in clients_raw.split(",")
+                       if re.fullmatch(r"[a-z0-9_]+", c.strip())]
         return cls(
             host=os.environ.get("HOST", "0.0.0.0" if on_render else "127.0.0.1"),
             port=_env_int("PORT", 8080, 1, 65535),
@@ -134,6 +145,7 @@ class Config:
             search_results=_env_int("SEARCH_RESULTS", 20, 1, 50),
             ytdlp_bin=os.environ.get("YTDLP_BIN", "yt-dlp"),
             ytdlp_cookies=os.environ.get("YTDLP_COOKIES", ""),
+            ytdlp_player_clients=clients,
             ytdlp_extra_args=extra,
             ytdlp_timeout=_env_int("YTDLP_TIMEOUT", 30, 5, 300),
             max_concurrent_ytdlp=_env_int("MAX_CONCURRENT_YTDLP", 2, 1, 16),
@@ -491,12 +503,13 @@ class App:
 
     # -- yt-dlp -----------------------------------------------------------
 
-    def run_ytdlp(self, args: list) -> dict:
+    def run_ytdlp(self, args: list, extra_args: list = None) -> dict:
         cfg = self.config
         cmd = [cfg.ytdlp_bin, "--no-warnings", "--skip-download"]
         if cfg.ytdlp_cookies:
             cmd += ["--cookies", cfg.ytdlp_cookies]
         cmd += list(cfg.ytdlp_extra_args)
+        cmd += list(extra_args or [])
         cmd += args
         if not self._ytdlp_semaphore.acquire(timeout=cfg.ytdlp_timeout):
             raise AppError(503, "混雑しています",
@@ -569,11 +582,51 @@ class App:
 
     def watch(self, video_id: str) -> dict:
         key = ("watch", video_id)
-        return self._cached(key, lambda: parse_watch_metadata(
-            self.run_ytdlp([
-                "--no-playlist", "-j",
-                f"https://www.youtube.com/watch?v={video_id}",
-            ]), video_id, self.config.max_height))
+        return self._cached(key, lambda: self._fetch_watch(video_id))
+
+    def _fetch_watch(self, video_id: str) -> dict:
+        """Extract watch metadata, falling back across player clients.
+
+        Search often works from datacenter IPs (Render etc.) while the
+        default client's format extraction gets 403 / PO-token errors.
+        Another client may still return playable progressive formats,
+        so try them in order before giving up.
+        """
+        attempts = [None] + list(self.config.ytdlp_player_clients)
+        fallback_info = None
+        last_error = None
+        for client in attempts:
+            extra = []
+            if client:
+                extra = ["--extractor-args",
+                         f"youtube:player_client={client}"]
+            try:
+                info = parse_watch_metadata(
+                    self.run_ytdlp([
+                        "--no-playlist", "-j",
+                        f"https://www.youtube.com/watch?v={video_id}",
+                    ], extra_args=extra),
+                    video_id, self.config.max_height)
+            except AppError as exc:
+                if exc.status == 404:
+                    raise
+                last_error = exc
+                continue
+            if info["formats"]:
+                return info
+            # Metadata arrived but nothing playable (e.g. SABR-only or
+            # PO-token-gated formats): keep it and try the next client.
+            fallback_info = fallback_info or info
+        if fallback_info is not None:
+            return fallback_info
+        if last_error is not None:
+            tried = ", ".join(c or "default" for c in attempts)
+            raise AppError(
+                last_error.status, last_error.title,
+                last_error.message
+                + f"（試した player_client: {tried}）")
+        raise AppError(502, "動画情報を取得できませんでした",
+                       "yt-dlp の実行に失敗しました。")
 
     def invalidate_watch(self, video_id: str) -> None:
         self.cache.delete(("watch", video_id))

@@ -394,5 +394,69 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(status, 404)
 
 
+class PlayerClientFallbackTests(unittest.TestCase):
+    """Watch extraction falls back across player clients (Render/403)."""
+
+    def _app_with(self, behavior):
+        app = svidious.App(svidious.Config(
+            ytdlp_player_clients=["tv", "ios"]))
+        calls = []
+
+        def fake_run(args, extra_args=None):
+            client = None
+            for arg in extra_args or []:
+                if "player_client=" in arg:
+                    client = arg.split("player_client=")[1]
+            calls.append(client)
+            return behavior(client)
+
+        app.run_ytdlp = fake_run
+        return app, calls
+
+    def _meta(self, formats):
+        return {"id": VIDEO_ID, "title": "t", "formats": formats}
+
+    def test_falls_back_when_default_blocked(self):
+        playable = [{"format_id": "18", "url": "https://x.googlevideo.com/v",
+                     "ext": "mp4", "height": 360,
+                     "vcodec": "avc1", "acodec": "mp4a"}]
+
+        def behavior(client):
+            if client is None:
+                raise svidious.AppError(502, "blocked", "403")
+            return self._meta(playable)
+
+        app, calls = self._app_with(behavior)
+        info = app.watch(VIDEO_ID)
+        self.assertEqual(calls, [None, "tv"])
+        self.assertEqual(info["formats"][0]["format_id"], "18")
+
+    def test_falls_back_when_no_playable_format(self):
+        dash_only = [{"format_id": "137", "url": "https://x.googlevideo.com/v",
+                      "ext": "mp4", "height": 1080,
+                      "vcodec": "avc1", "acodec": "none"}]
+        playable = [{"format_id": "18", "url": "https://x.googlevideo.com/v",
+                     "ext": "mp4", "height": 360,
+                     "vcodec": "avc1", "acodec": "mp4a"}]
+
+        def behavior(client):
+            return self._meta(dash_only if client != "ios" else playable)
+
+        app, calls = self._app_with(behavior)
+        info = app.watch(VIDEO_ID)
+        self.assertEqual(calls, [None, "tv", "ios"])
+        self.assertTrue(info["formats"])
+
+    def test_all_blocked_reports_tried_clients(self):
+        def behavior(client):
+            raise svidious.AppError(502, "blocked", "403")
+
+        app, calls = self._app_with(behavior)
+        with self.assertRaises(svidious.AppError) as ctx:
+            app.watch(VIDEO_ID)
+        self.assertIn("player_client: default, tv, ios",
+                      ctx.exception.message)
+
+
 if __name__ == "__main__":
     unittest.main()
