@@ -35,3 +35,7 @@ services:
       # Optional, after adding cookies.txt as a Render Secret File:
       # - key: YTDLP_COOKIES
       #   value: /etc/secrets/cookies.txt
+      # Embed fallback is on by default in code (extraction failure
+      # only), so no env var is needed here. To disable it:
+      # - key: EMBED_FALLBACK
+      #   value: "0"

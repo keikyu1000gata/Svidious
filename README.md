@@ -125,6 +125,7 @@ HOST=0.0.0.0 PORT=8080 python3 app.py
 | `POT_PROVIDER_URL` | （なし。Docker 版は `http://127.0.0.1:4416`） | bgutil PO トークンプロバイダの URL |
 | `MAX_CONCURRENT_YTDLP` | `2`（Render/Railway では `1`） | yt-dlp の同時実行上限 |
 | `PROXY_STREAM` | `1` | `0` でプロキシせず googlevideo へリダイレクト |
+| `EMBED_FALLBACK` | `1` | 再生取得がブロックされた／再生可能形式がない場合に公式の埋め込みプレーヤー（youtube-nocookie）へフォールバック。`0` で無効化（YouTube のプレーヤーを一切読み込まない） |
 | `DIRECT_THUMBNAILS` | `0`（Render/Railway/Docker では `1`） | `1` でブラウザが `i.ytimg.com` から直接サムネイル取得（高速化。利用者 IP が Google に見える） |
 | `COOKIE_SECURE` | `0`（Render/Railway では `1`） | HTTPS 背後で動かす場合に `1`（Cookie に Secure 付与） |
 | `VERBOSE` | `0` | `1` でアクセスログと yt-dlp の stderr を表示 |
@@ -163,6 +164,13 @@ bot チェックや、PO トークン（Proof of Origin token）を要求する�
 
    `YTDLP_EXTRA_ARGS` はシェル形式で分割して yt-dlp にそのまま
    渡されます。自分で管理するサーバーでのみ設定してください。
+5. それでも再生できない環境（Render 等のデータセンター IP）では、
+   既定で有効な埋め込みフォールバックにより、再生取得に失敗したときだけ
+   公式の埋め込みプレーヤー（youtube-nocookie）で再生します。
+   埋め込みは視聴者のブラウザ側で動くためサーバーの IP の影響を
+   受けませんが、YouTube のプレーヤー（JS）がブラウザに読み込まれ、
+   埋め込み元のオリジンが YouTube に伝わります。投稿者が埋め込みを
+   無効化した動画は再生できません。既定では無効です。
 
 ## systemd で常駐させる例
 

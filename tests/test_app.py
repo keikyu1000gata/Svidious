@@ -594,5 +594,82 @@ class PlayerClientFallbackTests(unittest.TestCase):
         self.assertEqual(calls, ["tv", "ios", None, "tv", "ios", None])
 
 
+
+class EmbedFallbackTests(unittest.TestCase):
+    """Official-embed fallback when extraction is blocked."""
+
+    def _serve(self, embed_fallback, watch):
+        config = svidious.Config(host="127.0.0.1", port=0,
+                                 embed_fallback=embed_fallback)
+        app = svidious.App(config)
+        app.watch = watch
+        server = svidious.make_server(config, app)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_address[1]
+
+    def _get(self, port, path):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", path)
+        response = conn.getresponse()
+        result = (response.status, dict(response.getheaders()),
+                  response.read().decode())
+        conn.close()
+        return result
+
+    @staticmethod
+    def _blocked(video_id, **kwargs):
+        raise svidious.AppError(502, "動画情報を取得できませんでした",
+                                "403 (試した player_client: android_vr, mweb)")
+
+    def test_blocked_extraction_falls_back_to_embed(self):
+        port = self._serve(True, self._blocked)
+        status, headers, text = self._get(port, f"/watch?v={VIDEO_ID}")
+        self.assertEqual(status, 200)
+        self.assertIn(
+            f"https://www.youtube-nocookie.com/embed/{VIDEO_ID}", text)
+        self.assertIn('referrerpolicy="strict-origin-when-cross-origin"',
+                      text)
+        self.assertIn("frame-src https://www.youtube-nocookie.com",
+                      headers.get("Content-Security-Policy", ""))
+
+    def test_embed_can_be_disabled(self):
+        port = self._serve(False, self._blocked)
+        status, headers, text = self._get(port, f"/watch?v={VIDEO_ID}")
+        self.assertEqual(status, 502)
+        self.assertNotIn("youtube-nocookie", text)
+        self.assertIn("frame-src 'none'",
+                      headers.get("Content-Security-Policy", ""))
+
+    def test_embed_fallback_is_on_by_default(self):
+        # A cloud redeploy must play again with no manual env-var step.
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(svidious.Config.from_env().embed_fallback)
+        with patch.dict(os.environ, {"EMBED_FALLBACK": "0"}, clear=True):
+            self.assertFalse(svidious.Config.from_env().embed_fallback)
+
+    def test_not_found_does_not_fall_back(self):
+        def missing(video_id, **kwargs):
+            raise svidious.AppError(404, "動画が見つかりません", "")
+
+        port = self._serve(True, missing)
+        status, _, text = self._get(port, f"/watch?v={VIDEO_ID}")
+        self.assertEqual(status, 404)
+        self.assertNotIn("youtube-nocookie", text)
+
+    def test_no_progressive_format_falls_back_to_embed(self):
+        def dash_only(video_id, **kwargs):
+            return {"id": video_id, "title": "t", "channel": "",
+                    "channel_id": "", "view_count": None, "date": "",
+                    "duration": None, "description": "", "formats": [],
+                    "all_formats": {}}
+
+        port = self._serve(True, dash_only)
+        status, _, text = self._get(port, f"/watch?v={VIDEO_ID}")
+        self.assertEqual(status, 200)
+        self.assertIn("youtube-nocookie.com/embed/", text)
+
+
 if __name__ == "__main__":
     unittest.main()

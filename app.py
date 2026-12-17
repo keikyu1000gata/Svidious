@@ -135,6 +135,13 @@ class Config:
     pot_provider_url: str = ""       # e.g. http://127.0.0.1:4416
     max_concurrent_ytdlp: int = 2    # protect a weak server
     proxy_stream: bool = True        # PROXY_STREAM=0 -> redirect instead
+    # When extraction is blocked (datacenter IP etc.) or no progressive
+    # format exists, fall back to the official youtube-nocookie embed
+    # player. On by default so a cloud redeploy plays again with no
+    # manual env-var step; EMBED_FALLBACK=0 disables it for operators
+    # who never want YouTube's player/JS loaded in the browser. The
+    # embed is only reached after extraction has already failed.
+    embed_fallback: bool = True
     direct_thumbnails: bool = False  # browser loads i.ytimg.com directly
     cookie_secure: bool = False      # set 1 when behind HTTPS
     verbose: bool = False
@@ -215,6 +222,7 @@ class Config:
             max_concurrent_ytdlp=_env_int(
                 "MAX_CONCURRENT_YTDLP", 1 if on_cloud else 2, 1, 16),
             proxy_stream=_env_bool("PROXY_STREAM", True),
+            embed_fallback=_env_bool("EMBED_FALLBACK", True),
             direct_thumbnails=_env_bool("DIRECT_THUMBNAILS", on_cloud),
             cookie_secure=_env_bool("COOKIE_SECURE", on_cloud),
             verbose=_env_bool("VERBOSE", False),
@@ -1008,6 +1016,8 @@ background:#000}
 .card .title{font-weight:600;color:var(--fg);display:block}
 .meta{color:var(--muted);font-size:.85rem}
 video{width:100%;max-height:75vh;background:#000;border-radius:8px}
+iframe.embed{width:100%;aspect-ratio:16/9;border:0;background:#000;
+border-radius:8px;display:block}
 .desc{white-space:pre-wrap;word-break:break-word;background:var(--card);
 border:1px solid var(--border);border-radius:8px;padding:.75rem 1rem;
 font:inherit;font-size:.95rem}
@@ -1111,6 +1121,28 @@ def subscribe_button(channel_id: str, subscribed: bool) -> str:
 <button type="submit" class="primary">チャンネル登録</button></form>"""
 
 
+
+def embed_html(video_id: str, reason: str) -> str:
+    """Official embed player, used only when extraction failed.
+
+    The referrerpolicy attribute matters: the site-wide header is
+    no-referrer, and YouTube's embed player refuses to play (error 153)
+    without a Referer identifying the embedding origin. Sending just
+    the origin keeps the page URL itself private.
+    """
+    return (
+        f'<iframe class="embed" '
+        f'src="https://www.youtube-nocookie.com/embed/{esc(video_id)}" '
+        f'title="YouTube 埋め込みプレーヤー" loading="lazy" '
+        f'referrerpolicy="strict-origin-when-cross-origin" '
+        f'allow="accelerometer; autoplay; encrypted-media; '
+        f'picture-in-picture" allowfullscreen></iframe>\n'
+        f'<p class="meta">{esc(reason)}ため、公式の埋め込み'
+        "プレーヤーで再生しています（YouTube のプレーヤーがブラウザに"
+        "読み込まれます。投稿者が埋め込みを無効化した動画は"
+        "再生できません）。</p>")
+
+
 def error_body(title: str, message: str, retry_path: str = "") -> str:
     retry = (f'<p><a href="{esc(retry_path)}">再試行する</a></p>'
              if retry_path else "")
@@ -1168,10 +1200,13 @@ class Handler(BaseHTTPRequestHandler):
             "'self' https://*.googlevideo.com https://*.youtube.com"
         img_src = ("'self' https://i.ytimg.com"
                    if self.config.direct_thumbnails else "'self'")
+        frame_src = "https://www.youtube-nocookie.com" \
+            if self.config.embed_fallback else "'none'"
         self.send_header(
             "Content-Security-Policy",
             f"default-src 'self'; img-src {img_src}; "
-            f"media-src {media_src}; style-src 'unsafe-inline'; "
+            f"media-src {media_src}; frame-src {frame_src}; "
+            "style-src 'unsafe-inline'; "
             "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -1315,7 +1350,21 @@ Cookie にだけ保存されます）。</p>
             raise AppError(400, "動画 ID が不正です",
                            "動画 ID の形式が正しくありません。")
         refresh = (params.get("refresh") or [""])[0] == "1"
-        info = self.app.watch(video_id, refresh=refresh)
+        try:
+            info = self.app.watch(video_id, refresh=refresh)
+        except AppError as exc:
+            # Extraction blocked (403/bot check on a datacenter IP) or
+            # the server is saturated: the embed player runs in the
+            # viewer's browser, so it is unaffected by the server IP.
+            # A 404 (deleted/private) would not play embedded either.
+            if not self.config.embed_fallback or exc.status not in (502, 503):
+                raise
+            body = (embed_html(video_id, "サーバー側で動画情報を"
+                                           "取得できなかった")
+                    + f'<p class="meta">{esc(exc.title)}: '
+                      f'{esc(exc.message)}</p>')
+            self._send_html(200, layout("動画", body), head_only)
+            return
         formats = info["formats"]
         wanted = (params.get("format") or [""])[0]
         selected = next((f for f in formats if f["format_id"] == wanted),
@@ -1329,6 +1378,10 @@ Cookie にだけ保存されます）。</p>
                 f'<video controls preload="metadata" playsinline '
                 f'poster="{esc(thumbnail_url(video_id, self.config.direct_thumbnails))}" '
                 f'src="{src}"></video>')
+        elif self.config.embed_fallback:
+            parts.append(embed_html(
+                video_id,
+                "ブラウザでそのまま再生できる形式が見つからなかった"))
         else:
             parts.append(
                 '<div class="notice">この動画には、ブラウザでそのまま再生できる'
